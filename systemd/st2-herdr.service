@@ -1,0 +1,13 @@
+[Unit]
+Description=Reconcile ST2 agent terminals into Herdr
+After=default.target
+
+[Service]
+Type=simple
+Environment=PATH=%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.nix-profile/bin/st2-herdr --config=%h/.config/herdr/plugins/config/compoundingtech.st2-herdr/config.json watch
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

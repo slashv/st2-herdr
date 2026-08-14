@@ -1,0 +1,30 @@
+id = "compoundingtech.st2-herdr"
+name = "ST2 Control Surface"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Workspace-grouped ST2 attachments and a read-only declaration graph."
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["nix", "build", ".#default"]
+
+[[startup]]
+command = ["./plugin/run", "sync"]
+
+[[actions]]
+id = "sync"
+title = "Reconcile ST2 attachments"
+command = ["./plugin/run", "sync"]
+
+[[actions]]
+id = "graph"
+title = "Open ST2 agent graph"
+command = ["./plugin/run", "open-graph"]
+
+[[panes]]
+id = "graph"
+title = "ST2 agent graph"
+placement = "popup"
+width = "90%"
+height = "85%"
+command = ["./plugin/graph"]

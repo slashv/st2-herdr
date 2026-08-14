@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+set -eu
+
+bridge_bin="${ST2_HERDR_BIN:-st2-herdr}"
+if ! command -v "$bridge_bin" >/dev/null 2>&1 && [ -x "${HERDR_PLUGIN_ROOT:-.}/result/bin/st2-herdr" ]; then
+  bridge_bin="${HERDR_PLUGIN_ROOT:-.}/result/bin/st2-herdr"
+fi
+config_dir="${HERDR_PLUGIN_CONFIG_DIR:?Herdr did not provide HERDR_PLUGIN_CONFIG_DIR}"
+config="$config_dir/config.json"
+
+case "${1:-}" in
+  sync)
+    exec "$bridge_bin" --config "$config" sync
+    ;;
+  open-graph)
+    herdr_bin="${HERDR_BIN_PATH:-herdr}"
+    exec "$herdr_bin" plugin pane open \
+      --plugin compoundingtech.st2-herdr \
+      --entrypoint graph \
+      --placement popup \
+      --focus
+    ;;
+  *)
+    printf '%s\n' "usage: plugin/run sync|open-graph" >&2
+    exit 2
+    ;;
+esac
