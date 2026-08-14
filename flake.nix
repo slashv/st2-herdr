@@ -1,5 +1,5 @@
 {
-  description = "Read-only ST2 operating surface for Herdr";
+  description = "ST2 operating and reviewed-authoring surface for Herdr";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -13,7 +13,7 @@
         in {
           default = pkgs.stdenvNoCC.mkDerivation {
             pname = "st2-herdr";
-            version = "0.1.0";
+            version = "0.2.0";
             src = self;
             nativeBuildInputs = [ pkgs.makeWrapper ];
             dontBuild = true;

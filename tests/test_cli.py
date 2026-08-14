@@ -80,10 +80,19 @@ class SyncTest(unittest.TestCase):
             "name": "Worker",
             "role": "worker",
             "workspace": "/work/project",
+            "effectiveWorkspace": "/work/project",
+            "canonicalWorkspace": "/work/project",
             "desiredState": "running",
             "supervisor": {"declared": "root", "resolved": "h.root"},
         }
-        adapter.graph = Mock(return_value={"complete": True, "valid": True, "agents": [declaration]})
+        adapter.graph = Mock(
+            return_value={
+                "catalog": "/catalog",
+                "complete": True,
+                "valid": True,
+                "agents": [declaration],
+            }
+        )
         adapter.roster = Mock(return_value=[{"identity": "h.worker", "status": "available"}])
         adapter.sessions = Mock(
             return_value=[
@@ -104,7 +113,10 @@ class SyncTest(unittest.TestCase):
         adapter._herdr_json = Mock(
             return_value={
                 "result": {
-                    "workspace": {"workspace_id": "w1", "label": workspace_label("/work/project")},
+                    "workspace": {
+                        "workspace_id": "w1",
+                        "label": workspace_label("/work/project", "/catalog"),
+                    },
                     "root_pane": {"pane_id": "w1:p1", "workspace_id": "w1"},
                 }
             }

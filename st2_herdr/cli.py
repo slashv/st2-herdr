@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side, read-only adapter between ST2 and Herdr."""
+"""Host-side ST2 control-plane adapter for Herdr."""
 
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ import time
 import tty
 from pathlib import Path
 from typing import Any
+
+from .proposals import ProposalError, ProposalStore, build_agent
+from .workspace import (
+    binding_for_workspace,
+    binding_id,
+    build_bindings,
+    legacy_workspace_label,
+    workspace_label as binding_workspace_label,
+    workspace_path,
+)
 
 
 VIEW_SCHEMA = "st2-herdr.view.v1"
@@ -94,6 +104,35 @@ def load_config(path: Path) -> dict[str, Any]:
     host = config.get("host")
     if host is not None and (not isinstance(host, str) or not host):
         raise BridgeError("configuration field `host` must be a non-empty string when present")
+    roots = config.get("allowedWorkspaceRoots")
+    if roots is not None and (
+        not isinstance(roots, list)
+        or not roots
+        or not all(isinstance(root, str) and Path(root).is_absolute() for root in roots)
+    ):
+        raise BridgeError(
+            "configuration field `allowedWorkspaceRoots` must be a non-empty array of absolute paths"
+        )
+    commands = config.get("harnessCommands")
+    if commands is not None and (
+        not isinstance(commands, dict)
+        or not commands
+        or not all(
+            isinstance(name, str)
+            and name
+            and isinstance(command, list)
+            and command
+            and all(isinstance(argument, str) and argument for argument in command)
+            for name, command in commands.items()
+        )
+    ):
+        raise BridgeError(
+            "configuration field `harnessCommands` must map names to non-empty argument arrays"
+        )
+    for field, default in (("maxChildrenPerAgent", 5), ("maxAgentDepth", 6)):
+        value = config.get(field, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100:
+            raise BridgeError(f"configuration field `{field}` must be an integer from 1 to 100")
     return config
 
 
@@ -108,11 +147,9 @@ def default_config_path() -> Path:
     return xdg / "st2-herdr" / "config.json"
 
 
-def workspace_label(workspace: str) -> str:
-    canonical = str(Path(workspace).resolve())
-    basename = Path(canonical).name or "root"
-    suffix = hashlib.sha256(canonical.encode()).hexdigest()[:6]
-    return f"st2 · {basename} [{suffix}]"
+def workspace_label(workspace: str, catalog: str = "") -> str:
+    """Compatibility helper; new callers should always supply the catalog."""
+    return binding_workspace_label(catalog or "catalog", workspace)
 
 
 def pane_label(identity: str, display_name: str | None) -> str:
@@ -144,6 +181,19 @@ class Adapter:
             or os.environ.get("ST2_HERDR_HERDR_BIN")
             or "herdr"
         )
+        state_dir = config.get("stateDir") or os.environ.get("HERDR_PLUGIN_STATE_DIR")
+        if not state_dir:
+            xdg_state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+            state_dir = str(xdg_state / "st2-herdr")
+        self.proposals = ProposalStore(Path(state_dir).resolve())
+        self.harness_commands = config.get("harnessCommands") or {
+            "codex": ["codex", "{prompt}"]
+        }
+        self.allowed_workspace_roots = config.get("allowedWorkspaceRoots") or [
+            str(Path(self.catalog).parent)
+        ]
+        self.max_children = int(config.get("maxChildrenPerAgent", 5))
+        self.max_depth = int(config.get("maxAgentDepth", 6))
 
     def _st2(self, command: str, *arguments: str, allow_failure: bool = False) -> Any:
         argv = [self.st2, "--catalog", self.catalog, command, *arguments]
@@ -204,6 +254,7 @@ class Adapter:
         tasks = sampled("tasks", self.tasks, {"complete": False, "tasks": []})
         sessions = sampled("pty", self.sessions, [])
         panes = sampled("herdr", self.panes, [])
+        workspaces = sampled("herdr-workspaces", self.workspaces, [])
         presence_by_id = {row.get("identity"): row for row in roster}
         tasks_by_id: dict[str, list[dict[str, Any]]] = {}
         for task in tasks.get("tasks", []):
@@ -211,9 +262,12 @@ class Adapter:
         sessions_by_id = {row.get("name"): row for row in sessions}
         attachments: dict[str, dict[str, Any]] = {}
         for pane in panes:
-            match = PANE_MARKER.search(str(pane.get("label", "")))
-            if match:
-                attachments.setdefault(match.group("identity"), pane)
+            identity = (pane.get("tokens") or {}).get("st2_id")
+            if not identity:
+                match = PANE_MARKER.search(str(pane.get("label", "")))
+                identity = match.group("identity") if match else None
+            if identity:
+                attachments.setdefault(identity, pane)
 
         agents = []
         for declaration in graph.get("agents", []):
@@ -228,6 +282,12 @@ class Adapter:
                     "attachment": attachments.get(identity),
                 }
             )
+        bindings = build_bindings(graph, workspaces, panes)
+        workspace_issues = [
+            {**issue, "bindingId": binding["bindingId"]}
+            for binding in bindings
+            for issue in binding["issues"]
+        ]
         return {
             "schema": VIEW_SCHEMA,
             "observedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -238,10 +298,118 @@ class Adapter:
                 "roster": {"schema": "st2.agent-roster.v1", "agents": roster},
                 "tasks": tasks,
                 "pty": {"schema": "pty.session-list.v1", "sessions": sessions},
-                "herdr": {"schema": "herdr.pane-list.v1", "panes": panes},
+                "herdr": {
+                    "schema": "herdr.session-projection.v1",
+                    "panes": panes,
+                    "workspaces": workspaces,
+                },
             },
+            "workspaceValid": not any(
+                issue.get("severity") == "error" for issue in workspace_issues
+            ),
+            "workspaceIssues": workspace_issues,
+            "workspaceBindings": bindings,
             "agents": agents,
         }
+
+    def workspace_bindings(self) -> list[dict[str, Any]]:
+        graph = self.graph()
+        return build_bindings(graph, self.workspaces(), self.panes())
+
+    def propose_agent(
+        self,
+        *,
+        identity: str,
+        supervisor: str,
+        workspace: str,
+        role: str,
+        name: str,
+        description: str,
+        harness: str,
+        boot_prompt: str,
+    ) -> dict[str, Any]:
+        graph = self.graph()
+        agent = build_agent(
+            graph,
+            identity=identity,
+            supervisor=supervisor,
+            workspace=workspace,
+            role=role,
+            name=name,
+            description=description,
+            harness=harness,
+            boot_prompt=boot_prompt,
+            harness_commands=self.harness_commands,
+            allowed_workspace_roots=self.allowed_workspace_roots,
+            max_children=self.max_children,
+            max_depth=self.max_depth,
+        )
+        return self.proposals.create(
+            catalog=self.catalog,
+            generation=graph.get("catalogGeneration"),
+            agent=agent,
+        )
+
+    def publish_proposal(self, proposal_id: str) -> dict[str, Any]:
+        proposal = self.proposals.load(proposal_id)
+        if proposal.get("status") != "pending":
+            raise ProposalError(
+                f"proposal {proposal_id!r} is {proposal.get('status')!r}, not pending"
+            )
+        if str(Path(proposal.get("catalog", "")).resolve()) != self.catalog:
+            raise ProposalError("proposal catalog does not match the configured ST2 catalog")
+        graph = self.graph()
+        if not graph.get("complete") or not graph.get("valid"):
+            raise ProposalError("refusing publication from an incomplete or invalid ST2 graph")
+        expected_generation = proposal.get("catalogGeneration")
+        if expected_generation != graph.get("catalogGeneration"):
+            raise ProposalError(
+                "catalog generation changed after review; create a fresh proposal against the current graph"
+            )
+        bus_id = proposal["agent"]["busId"]
+        if any(agent.get("identity") == bus_id for agent in graph.get("agents", [])):
+            raise ProposalError(f"agent {bus_id!r} is already declared")
+        bundle = proposal["bundle"]
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        try:
+            digest = _json_output(
+                [self.st2, "agent", "digest", "--bundle", bundle, "--json"]
+            )
+            if digest.get("schema") != "st2.agent-source-digest.v1" or not digest.get(
+                "sha256"
+            ):
+                raise BridgeError("ST2 returned an invalid agent source-digest receipt")
+            proposal["digest"] = digest
+            proposal["approvedAt"] = now
+            proposal["failure"] = None
+            self.proposals.save(proposal)
+            publication = _json_output(
+                [
+                    self.st2,
+                    "agent",
+                    "publish",
+                    "--catalog",
+                    self.catalog,
+                    "--bundle",
+                    bundle,
+                    "--input-sha256",
+                    digest["sha256"],
+                    "--expect-absent",
+                    "--json",
+                ]
+            )
+            if publication.get("schema") != "st2.agent-publish.v2":
+                raise BridgeError("ST2 returned an invalid agent publication receipt")
+        except (BridgeError, OSError) as error:
+            proposal["failure"] = {"at": now, "message": str(error)}
+            self.proposals.save(proposal)
+            raise
+        proposal["status"] = "published"
+        proposal["publishedAt"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        proposal["publication"] = publication
+        proposal["failure"] = None
+        self.proposals.save(proposal)
+        return proposal
 
     def _pane_has_pty(self, pane_id: str) -> bool:
         try:
@@ -269,6 +437,7 @@ class Adapter:
         pane_id: str,
         workspace_id: str,
         declaration: dict[str, Any],
+        binding: dict[str, Any],
         presence: dict[str, Any] | None,
         kind: str | None,
     ) -> None:
@@ -307,7 +476,13 @@ class Adapter:
             "--token",
             f"st2_catalog={self.catalog}",
             "--token",
-            f"st2_workspace={declaration.get('workspace') or self.catalog}",
+            f"st2_workspace={binding['workspace']}",
+            "--token",
+            f"st2_binding={binding['bindingId']}",
+            "--token",
+            "st2_mode=managed",
+            "--token",
+            f"st2_state={binding['state']}",
         )
 
     def sync(self, only: str | None = None) -> dict[str, Any]:
@@ -347,6 +522,8 @@ class Adapter:
                 raise BridgeError(f"no running ST2 agent PTY found for {only}")
         panes = self.panes()
         workspaces = self.workspaces()
+        bindings = build_bindings(graph, workspaces, panes)
+        bindings_by_path = {binding["workspace"]: binding for binding in bindings}
         result: dict[str, Any] = {
             "schema": "st2-herdr.sync.v1",
             "catalog": self.catalog,
@@ -361,20 +538,36 @@ class Adapter:
             if declaration is None:
                 result["warnings"].append(f"running PTY {identity!r} has no graph declaration")
                 continue
-            cwd = str(Path(session.get("cwd") or declaration.get("workspace") or self.catalog).resolve())
+            cwd = workspace_path(declaration, self.catalog)
+            binding = bindings_by_path[cwd]
             label = pane_label(identity, declaration.get("name") or session.get("displayName"))
-            matches = [pane for pane in panes if pane.get("label") == label]
+            matches = [
+                pane
+                for pane in panes
+                if (pane.get("tokens") or {}).get("st2_id") == identity
+                or pane.get("label") == label
+            ]
             if len(matches) > 1:
                 result["warnings"].append(
                     f"multiple Herdr panes have marker {label!r}; reusing {matches[0]['pane_id']}"
                 )
             pane = matches[0] if matches else None
             if pane is None:
-                workspace_name = workspace_label(cwd)
+                workspace_name = binding["label"]
                 workspace_matches = [
-                    workspace for workspace in workspaces if workspace.get("label") == workspace_name
+                    workspace
+                    for workspace in workspaces
+                    if (workspace.get("tokens") or {}).get("st2_binding")
+                    == binding["bindingId"]
+                    or (
+                        (workspace.get("tokens") or {}).get("st2_catalog") == self.catalog
+                        and (workspace.get("tokens") or {}).get("st2_workspace") == cwd
+                    )
+                    or workspace.get("label")
+                    in {workspace_name, legacy_workspace_label(cwd)}
                 ]
                 if workspace_matches:
+                    binding["herdrWorkspaceId"] = workspace_matches[0]["workspace_id"]
                     created = self._herdr_json(
                         "tab",
                         "create",
@@ -397,10 +590,16 @@ class Adapter:
                         "--no-focus",
                     )
                     workspaces.append(created["result"]["workspace"])
+                    binding["herdrWorkspaceId"] = created["result"]["workspace"][
+                        "workspace_id"
+                    ]
                 pane = created["result"]["root_pane"]
                 self._herdr("pane", "rename", pane["pane_id"], label)
                 pane["label"] = label
                 panes.append(pane)
+
+            if binding["state"] == "dormant":
+                binding["state"] = "linked"
 
             pane_id = pane["pane_id"]
             if self._pane_has_pty(pane_id):
@@ -413,6 +612,7 @@ class Adapter:
                 pane_id,
                 pane["workspace_id"],
                 declaration,
+                binding,
                 roster.get(identity),
                 kind,
             )
@@ -523,12 +723,123 @@ def render_view(view: dict[str, Any]) -> str:
 def capabilities() -> dict[str, Any]:
     return {
         "schema": CAPABILITIES_SCHEMA,
-        "read": ["get_capabilities", "get_graph", "watch_events"],
+        "read": ["get_capabilities", "get_graph", "get_workspace_bindings", "watch_events"],
         "operate": ["attach_agent", "focus_agent", "read_agent", "prompt_agent"],
-        "mutateCatalog": [],
-        "proposalOperations": [],
-        "catalogReadOnly": True,
+        "mutateCatalog": ["create_agent"],
+        "proposalOperations": ["propose_agent", "review_kdl", "publish_agent"],
+        "catalogReadOnly": False,
+        "operatorApprovalRequired": True,
+        "agentOriginatedMutations": [],
     }
+
+
+def render_workspace_bindings(bindings: list[dict[str, Any]]) -> str:
+    lines = ["ST2-managed Herdr workspace bindings", ""]
+    if not bindings:
+        lines.append("No ST2 workspace declarations were found.")
+        return "\n".join(lines)
+    for binding in bindings:
+        workspace_id = binding.get("herdrWorkspaceId") or "not materialized"
+        lines.append(
+            f"- {binding['label']}  state={binding['state']}  herdr={workspace_id}"
+        )
+        lines.append(f"  {binding['workspace']}")
+        lines.append(f"  agents: {', '.join(binding['declaredAgents'])}")
+        for issue in binding.get("issues", []):
+            lines.append(
+                f"  {issue.get('severity', 'error')}: {issue.get('code')}: {issue.get('message')}"
+            )
+    return "\n".join(lines)
+
+
+def _answer(prompt: str, default: str | None = None) -> str:
+    suffix = f" [{default}]" if default is not None else ""
+    value = input(f"{prompt}{suffix}: ").strip()
+    return value or (default or "")
+
+
+def new_agent_wizard(adapter: Adapter, active_workspace_id: str | None) -> None:
+    graph = adapter.graph()
+    bindings = build_bindings(graph, adapter.workspaces(), adapter.panes())
+    if active_workspace_id:
+        try:
+            binding = binding_for_workspace(bindings, active_workspace_id)
+        except KeyError as error:
+            raise ProposalError(
+                "the active Herdr workspace is not bound to ST2; switch to an ST2-managed workspace"
+            ) from error
+    else:
+        available = [binding for binding in bindings if binding.get("herdrWorkspaceId")]
+        if not available:
+            raise ProposalError("no materialized ST2-managed Herdr workspace is available")
+        print("ST2-managed Herdr workspaces:")
+        for index, candidate in enumerate(available, start=1):
+            print(
+                f"  {index}. {candidate['label']} ({candidate['state']}) "
+                f"{candidate['workspace']}"
+            )
+        selected = _answer("Workspace number", "1")
+        try:
+            binding = available[int(selected) - 1]
+        except (ValueError, IndexError) as error:
+            raise ProposalError("workspace selection is not valid") from error
+    if binding["state"] == "mixed":
+        raise ProposalError(
+            "the selected ST2 workspace contains a foreign agent; resolve that diagnostic first"
+        )
+    if binding["state"] != "linked":
+        raise ProposalError("the selected ST2 workspace is not linked in Herdr")
+
+    declarations = {agent["identity"]: agent for agent in graph.get("agents", [])}
+    supervisors = [
+        identity
+        for identity in binding["declaredAgents"]
+        if declarations[identity].get("desiredState") == "running"
+    ]
+    if not supervisors:
+        raise ProposalError("the selected workspace has no running declared supervisor")
+    print(f"\nNew ST2 agent in {binding['label']}")
+    print(f"Workspace: {binding['workspace']}")
+    print("Supervisors:")
+    for index, identity in enumerate(supervisors, start=1):
+        declaration = declarations[identity]
+        print(f"  {index}. {identity} ({declaration.get('name') or declaration.get('role') or '-'})")
+    selected = _answer("Supervisor number", "1")
+    try:
+        supervisor = supervisors[int(selected) - 1]
+    except (ValueError, IndexError) as error:
+        raise ProposalError("supervisor selection is not valid") from error
+    identity = _answer("Short identity (lowercase letters, digits, _ or -)")
+    role = _answer("Role", "worker")
+    name = _answer("Display name", identity)
+    description = _answer("Description", f"ST2 agent {identity}")
+    harnesses = sorted(adapter.harness_commands)
+    print("Harnesses: " + ", ".join(harnesses))
+    harness = _answer("Harness", harnesses[0])
+    boot_prompt = _answer("Initial prompt", f"You are {name}, an ST2-managed {role} agent.")
+    proposal = adapter.propose_agent(
+        identity=identity,
+        supervisor=supervisor,
+        workspace=binding["workspace"],
+        role=role,
+        name=name,
+        description=description,
+        harness=harness,
+        boot_prompt=boot_prompt,
+    )
+    print("\nExact declaration to publish:\n")
+    print(proposal["renderedKdl"])
+    print(f"Proposal receipt: {proposal['proposalId']}")
+    confirmation = input("Type PUBLISH to approve this exact declaration, or Enter to keep it pending: ")
+    if confirmation != "PUBLISH":
+        print("Proposal kept pending; the ST2 catalog was not changed.")
+        return
+    published = adapter.publish_proposal(proposal["proposalId"])
+    receipt = published["publication"]
+    print(
+        f"Published {receipt.get('busId')} ({receipt.get('status')}); "
+        "the resident ST2 service will reconcile its terminal session."
+    )
 
 
 def watch(adapter: Adapter) -> None:
@@ -577,6 +888,10 @@ def build_parser() -> argparse.ArgumentParser:
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("capabilities", help="print the versioned capability envelope")
     subcommands.add_parser("get-graph", help="print the composed read-only view as JSON")
+    workspaces = subcommands.add_parser(
+        "workspaces", help="show formal ST2-to-Herdr workspace bindings"
+    )
+    workspaces.add_argument("--json", action="store_true")
     graph = subcommands.add_parser("graph", help="render the complete declared graph")
     graph.add_argument("--watch", type=float, metavar="SECONDS")
     sync = subcommands.add_parser("sync", help="idempotently attach running ST2 agent PTYs")
@@ -589,6 +904,29 @@ def build_parser() -> argparse.ArgumentParser:
     prompt = subcommands.add_parser("prompt", help="submit a prompt to one attached ST2 agent")
     prompt.add_argument("identity")
     prompt.add_argument("text")
+    propose = subcommands.add_parser(
+        "propose-agent", help="create a durable, unapproved agent declaration proposal"
+    )
+    propose.add_argument("--identity", required=True)
+    propose.add_argument("--supervisor", required=True)
+    propose.add_argument("--workspace", required=True)
+    propose.add_argument("--role", default="worker")
+    propose.add_argument("--name", required=True)
+    propose.add_argument("--description", required=True)
+    propose.add_argument("--harness", required=True)
+    propose.add_argument("--boot-prompt", required=True)
+    publish = subcommands.add_parser(
+        "publish-proposal", help="publish one reviewed proposal transactionally"
+    )
+    publish.add_argument("proposal_id")
+    publish.add_argument(
+        "--approve", action="store_true", help="confirm operator approval of the rendered KDL"
+    )
+    subcommands.add_parser("proposals", help="list durable agent proposals as JSON")
+    wizard = subcommands.add_parser(
+        "new-agent-wizard", help="run the interactive Herdr new-agent workflow"
+    )
+    wizard.add_argument("--workspace-id")
     subcommands.add_parser("watch", help="continuously reconcile attachments and metadata")
     return parser
 
@@ -603,6 +941,13 @@ def main(argv: list[str] | None = None) -> int:
         adapter = Adapter(config)
         if arguments.command == "get-graph":
             print(json.dumps(adapter.view(), indent=2))
+        elif arguments.command == "workspaces":
+            bindings = adapter.workspace_bindings()
+            print(
+                json.dumps(bindings, indent=2)
+                if arguments.json
+                else render_workspace_bindings(bindings)
+            )
         elif arguments.command == "graph":
             if arguments.watch:
                 watch_graph(adapter, arguments.watch)
@@ -616,11 +961,40 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(adapter.read(arguments.identity, arguments.lines), indent=2))
         elif arguments.command == "prompt":
             print(json.dumps(adapter.prompt(arguments.identity, arguments.text), indent=2))
+        elif arguments.command == "propose-agent":
+            print(
+                json.dumps(
+                    adapter.propose_agent(
+                        identity=arguments.identity,
+                        supervisor=arguments.supervisor,
+                        workspace=arguments.workspace,
+                        role=arguments.role,
+                        name=arguments.name,
+                        description=arguments.description,
+                        harness=arguments.harness,
+                        boot_prompt=arguments.boot_prompt,
+                    ),
+                    indent=2,
+                )
+            )
+        elif arguments.command == "publish-proposal":
+            if not arguments.approve:
+                raise ProposalError("publication requires the explicit --approve flag")
+            print(json.dumps(adapter.publish_proposal(arguments.proposal_id), indent=2))
+        elif arguments.command == "proposals":
+            print(json.dumps(adapter.proposals.list(), indent=2))
+        elif arguments.command == "new-agent-wizard":
+            workspace_id = (
+                arguments.workspace_id
+                or os.environ.get("ST2_HERDR_ACTIVE_WORKSPACE_ID")
+                or os.environ.get("HERDR_WORKSPACE_ID")
+            )
+            new_agent_wizard(adapter, workspace_id)
         elif arguments.command == "watch":
             watch(adapter)
         return 0
-    except (BridgeError, KeyboardInterrupt) as error:
-        if isinstance(error, KeyboardInterrupt):
+    except (BridgeError, ProposalError, EOFError, KeyboardInterrupt) as error:
+        if isinstance(error, (EOFError, KeyboardInterrupt)):
             return 130
         print(f"st2-herdr: {error}", file=sys.stderr)
         return 1

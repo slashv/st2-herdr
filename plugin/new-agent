@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+set -eu
+
+bridge_bin="${ST2_HERDR_BIN:-st2-herdr}"
+if ! command -v "$bridge_bin" >/dev/null 2>&1 && [ -x "${HERDR_PLUGIN_ROOT:-.}/result/bin/st2-herdr" ]; then
+  bridge_bin="${HERDR_PLUGIN_ROOT:-.}/result/bin/st2-herdr"
+fi
+config_dir="${HERDR_PLUGIN_CONFIG_DIR:?Herdr did not provide HERDR_PLUGIN_CONFIG_DIR}"
+exec "$bridge_bin" --config "$config_dir/config.json" new-agent-wizard

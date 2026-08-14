@@ -1,8 +1,8 @@
 id = "compoundingtech.st2-herdr"
 name = "ST2 Control Surface"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.8.0"
-description = "Workspace-grouped ST2 attachments and a read-only declaration graph."
+description = "Workspace-grouped ST2 control plane with reviewed agent authoring."
 platforms = ["linux", "macos"]
 
 [[build]]
@@ -21,6 +21,11 @@ id = "graph"
 title = "Open ST2 agent graph"
 command = ["./plugin/run", "open-graph"]
 
+[[actions]]
+id = "new-agent"
+title = "Author a new ST2 agent"
+command = ["./plugin/run", "open-new-agent"]
+
 [[panes]]
 id = "graph"
 title = "ST2 agent graph"
@@ -28,3 +33,11 @@ placement = "popup"
 width = "90%"
 height = "85%"
 command = ["./plugin/graph"]
+
+[[panes]]
+id = "new-agent"
+title = "New ST2 agent"
+placement = "popup"
+width = "86%"
+height = "88%"
+command = ["./plugin/new-agent"]
