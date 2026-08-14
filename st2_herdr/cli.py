@@ -65,6 +65,14 @@ class BridgeError(RuntimeError):
     """An external read or reconciliation operation could not be completed."""
 
 
+def default_boot_prompt(name: str, role: str) -> str:
+    return (
+        f"You are {name}, an ST2-managed {role} agent. Wait for explicit work. "
+        "After fully handling an ST2 inbox message and replying when appropriate, "
+        "archive it so it is not handled again."
+    )
+
+
 def _json_output(command: list[str], *, allow_failure: bool = False) -> Any:
     process = subprocess.run(command, text=True, capture_output=True, check=False)
     try:
@@ -816,7 +824,7 @@ def new_agent_wizard(adapter: Adapter, active_workspace_id: str | None) -> None:
     harnesses = sorted(adapter.harness_commands)
     print("Harnesses: " + ", ".join(harnesses))
     harness = _answer("Harness", harnesses[0])
-    boot_prompt = _answer("Initial prompt", f"You are {name}, an ST2-managed {role} agent.")
+    boot_prompt = _answer("Initial prompt", default_boot_prompt(name, role))
     proposal = adapter.propose_agent(
         identity=identity,
         supervisor=supervisor,

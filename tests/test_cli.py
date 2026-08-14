@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from st2_herdr.cli import (
     Adapter,
     BridgeError,
+    default_boot_prompt,
     load_config,
     pane_label,
     render_view,
@@ -15,6 +16,12 @@ from st2_herdr.cli import (
 
 
 class HelpersTest(unittest.TestCase):
+    def test_default_boot_prompt_archives_handled_messages(self):
+        prompt = default_boot_prompt("Worker", "reviewer")
+        self.assertIn("You are Worker, an ST2-managed reviewer agent.", prompt)
+        self.assertIn("After fully handling an ST2 inbox message", prompt)
+        self.assertIn("archive it so it is not handled again", prompt)
+
     def test_workspace_labels_are_stable_and_disambiguate_equal_basenames(self):
         first = workspace_label("/srv/one/project")
         second = workspace_label("/srv/two/project")

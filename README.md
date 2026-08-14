@@ -105,7 +105,8 @@ Inside Herdr, the suggested bindings are `prefix+alt+g` for the declaration grap
 workspace. It asks for the declared parent, identity, role, display metadata, allowed harness, and
 boot prompt; shows the exact KDL; and requires typing `PUBLISH` before changing the catalog.
 Published agents include ST2's compact `ding` companion task so durable inbox messages notify an
-idle agent terminal. The agent remains responsible for reading and archiving its inbox messages.
+idle agent terminal. The wizard's default boot prompt tells agents to archive each message after
+fully handling it and replying when appropriate; reading alone intentionally does not acknowledge it.
 
 The same reviewed flow is available non-interactively:
 
