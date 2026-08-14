@@ -14,13 +14,6 @@ case "${1:-}" in
     ;;
   open-graph)
     herdr_bin="${HERDR_BIN_PATH:-herdr}"
-    if [ -n "${HERDR_WORKSPACE_ID:-}" ]; then
-      exec "$herdr_bin" plugin pane open \
-        --plugin compoundingtech.st2-herdr \
-        --entrypoint graph \
-        --workspace "$HERDR_WORKSPACE_ID" \
-        --focus
-    fi
     exec "$herdr_bin" plugin pane open \
       --plugin compoundingtech.st2-herdr \
       --entrypoint graph \
@@ -28,13 +21,6 @@ case "${1:-}" in
     ;;
   open-new-agent)
     herdr_bin="${HERDR_BIN_PATH:-herdr}"
-    if [ -n "${HERDR_WORKSPACE_ID:-}" ]; then
-      exec "$herdr_bin" plugin pane open \
-        --plugin compoundingtech.st2-herdr \
-        --entrypoint new-agent \
-        --workspace "$HERDR_WORKSPACE_ID" \
-        --focus
-    fi
     exec "$herdr_bin" plugin pane open \
       --plugin compoundingtech.st2-herdr \
       --entrypoint new-agent \
