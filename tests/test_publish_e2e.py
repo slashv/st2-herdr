@@ -50,6 +50,7 @@ class PublicationEndToEndTest(unittest.TestCase):
             self.assertEqual(published["publication"]["schema"], "st2.agent-publish.v2")
             self.assertEqual(published["publication"]["busId"], "host.worker")
             self.assertEqual(target.read_text(), published["renderedKdl"])
+            self.assertIn("\n  ding\n", target.read_text())
 
 
 if __name__ == "__main__":

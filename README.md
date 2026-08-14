@@ -104,6 +104,8 @@ Inside Herdr, the suggested bindings are `prefix+alt+g` for the declaration grap
 `prefix+alt+n` for the new-agent wizard. The wizard operates only in the active ST2-managed
 workspace. It asks for the declared parent, identity, role, display metadata, allowed harness, and
 boot prompt; shows the exact KDL; and requires typing `PUBLISH` before changing the catalog.
+Published agents include ST2's compact `ding` companion task so durable inbox messages notify an
+idle agent terminal. The agent remains responsible for reading and archiving its inbox messages.
 
 The same reviewed flow is available non-interactively:
 

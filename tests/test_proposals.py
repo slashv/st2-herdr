@@ -56,6 +56,7 @@ class ProposalTest(unittest.TestCase):
         self.assertIn('agent "worker" {', rendered)
         self.assertIn('supervisor "host.root"', rendered)
         self.assertIn('argv "codex" "Wait for an operator task."', rendered)
+        self.assertIn("\n  ding\n", rendered)
 
     def test_rejects_workspace_outside_operator_policy(self):
         with self.assertRaisesRegex(ProposalError, "outside configured"):

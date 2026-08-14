@@ -50,6 +50,7 @@ def render_agent_kdl(agent: dict[str, Any]) -> str:
         f"  description {_kdl_string(agent['description'])}",
         "",
         "  argv " + " ".join(_kdl_string(argument) for argument in agent["argv"]),
+        "  ding",
         "}",
         "",
     ]
