@@ -136,8 +136,13 @@ nix build
 herdr plugin link "$(pwd)" --enabled
 ```
 
-This repository is intentionally independent from ST2. Publish the ST2 graph change first (or point
-users at a compatible ST2 fork), then publish this repository with the GitHub topic `herdr-plugin`.
-Herdr can install it as `herdr plugin install owner/st2-herdr --yes`; its manifest build step runs
-`nix build .#default`, and plugin launchers use the resulting package when no profile-installed
-`st2-herdr` is present.
+This repository is intentionally independent from ST2. Install a compatible ST2 build first, then
+install this plugin directly from GitHub:
+
+```sh
+herdr plugin install slashv/st2-herdr --yes
+```
+
+The repository does not need to be listed in the Herdr marketplace for direct installation. Its
+manifest build step runs `nix build .#default`, and plugin launchers use the resulting package when
+no profile-installed `st2-herdr` is present.
